@@ -14,17 +14,29 @@ sys.setrecursionlimit(10000)
 IN_DIR = os.environ.get('MVC_INPUT_DIR', '/input')
 OUT_DIR = os.environ.get('MVC_OUTPUT_DIR', '/output')
 W = 40  # row width of the bit matrix; vertices are 0..39
+SMALL = 10000  # input bytes below which the token parse beats building the edge table (measured)
 
 
 def edge_table():
     """Map each possible edge line b'u v' to the two bits (u,v),(v,u) of a 40x40 bit matrix."""
-    head = [b'%d ' % i for i in range(W)]; tail = [b'%d' % i for i in range(W)]
-    bit = [1 << k for k in range(W * W)]; table = {}
+    head = [b'%d ' % i for i in range(W)]; tail = [b'%d' % i for i in range(W)]; table = {}
     for u in range(W):
+        hu = head[u]; r = W * u
         for v in range(u):
-            x = bit[W * u + v] | bit[W * v + u]
-            table[head[u] + tail[v]] = x; table[head[v] + tail[u]] = x
+            x = (1 << (r + v)) | (1 << (W * v + u))
+            table[hu + tail[v]] = x; table[head[v] + tail[u]] = x
     return table
+
+
+def parse_small(data):
+    """Token parse for small batches, where building the edge table would cost more than it saves."""
+    t = list(map(int, data.split())); i = 1
+    for _ in range(t[0]):
+        n, m = t[i], t[i + 1]; i += 2; adj = [0] * n
+        for j in range(i, i + 2 * m, 2):
+            u = t[j]; v = t[j + 1]; adj[u] |= 1 << v; adj[v] |= 1 << u
+        i += 2 * m
+        yield n, adj
 
 
 def parse(data):
@@ -94,18 +106,20 @@ def bipartite_alpha(adj, C):
 
 def search_alpha(adj, C):
     """Maximum independent set of G[C] by colour-bounded branch and bound (BBMC style)."""
-    non = [C & ~a & ~(1 << v) for v, a in enumerate(adj)]; bit = [1 << v for v in range(len(adj))]; best = 0
+    # lists shifted by one so that b.bit_length() indexes them directly (no "- 1" per vertex)
+    adj = [0] + adj; non = [0] + [C & ~a & ~(1 << v) for v, a in enumerate(adj[1:])]
+    bit = [0] + [1 << v for v in range(len(non) - 1)]; best = 0
     def expand(P, size, adj=adj, non=non, bit=bit):  # defaults: fast locals instead of closure cells
         nonlocal best
         kmin = best - size; U = P; k = 0
         while U and k < kmin:  # classes that can never beat best: colour without bookkeeping
             k += 1; Q = U
-            while Q: b = Q & -Q; U ^= b; Q &= adj[b.bit_length() - 1]
+            while Q: b = Q & -Q; U ^= b; Q &= adj[b.bit_length()]
         if not U: return
         vs = []; cs = []
         while U:
             k += 1; Q = U
-            while Q: b = Q & -Q; v = b.bit_length() - 1; U ^= b; Q &= adj[v]; vs.append(v); cs.append(k)
+            while Q: b = Q & -Q; v = b.bit_length(); U ^= b; Q &= adj[v]; vs.append(v); cs.append(k)
         for i in range(len(vs) - 1, -1, -1):
             if size + cs[i] <= best: return
             v = vs[i]; NP = P & non[v]
@@ -118,7 +132,7 @@ def search_alpha(adj, C):
 
 def solve_all(data):
     out = []
-    for n, adj in parse(data):
+    for n, adj in (parse(data) if len(data) > SMALL else parse_small(data)):
         alpha, P = reduce_graph(adj, (1 << n) - 1)
         for C in components(adj, P):
             a = bipartite_alpha(adj, C)
